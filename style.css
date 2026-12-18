@@ -109,11 +109,15 @@ button, select, a { -webkit-tap-highlight-color: transparent; }
 .legend span { display: inline-flex; align-items: center; gap: .45rem; }
 .legend-line { display: inline-block; width: 1.1rem; border-top: 2px solid var(--water); }
 .legend-line.pool { border-top: 2px dashed var(--pool); }
+.rain-toggle { display: inline-flex; align-items: center; gap: .35rem; min-height: 2rem; cursor: pointer; }
+.rain-toggle input { width: 1rem; height: 1rem; accent-color: var(--water); }
+.rain-swatch { display: inline-block; width: .8rem; height: .8rem; background: #a5c2d7; }
+.rain-status { font-size: .8rem; color: var(--ink-muted); margin-top: .6rem; }
 .plot { position: relative; height: clamp(15rem, 35vw, 22rem); }
 #chart { display: block; width: 100%; height: 100%; touch-action: pan-y; }
 #point-picker { position: absolute; top: .5rem; left: 3.5rem; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .plot:focus-within { outline: 2px solid var(--water); outline-offset: 3px; }
-.tooltip { position: absolute; top: .45rem; padding: .5rem .65rem; background: var(--ink); color: var(--white); border-radius: .35rem; font-size: .875rem; font-variant-numeric: tabular-nums; line-height: 1.35; pointer-events: none; white-space: nowrap; }
+.tooltip { position: absolute; top: .45rem; padding: .5rem .65rem; background: var(--ink); color: var(--white); border-radius: .35rem; font-size: .875rem; font-variant-numeric: tabular-nums; line-height: 1.35; pointer-events: none; max-width: 100%; }
 .chart-message { display: grid; place-content: center; justify-items: center; gap: .45rem; position: absolute; inset: 0; padding: 1rem; color: var(--ink-muted); text-align: center; }
 .retry { min-height: 2.75rem; padding: .45rem .8rem; color: var(--water); background: var(--white); border: 1px solid currentColor; border-radius: .4rem; font: inherit; cursor: pointer; }
 .hero-retry { margin-top: .55rem; color: #bce9dc; background: transparent; }

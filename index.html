@@ -60,6 +60,7 @@
         <div class="legend">
           <span><i class="legend-line" aria-hidden="true"></i><span id="series-label">Daily average</span></span>
           <span><i class="legend-line pool" aria-hidden="true"></i>Summer full pool</span>
+          <label class="rain-toggle"><input id="show-rain" type="checkbox" checked><i class="rain-swatch" aria-hidden="true"></i><span id="rain-label">Rainfall</span></label>
         </div>
         <div class="plot" id="plot">
           <canvas id="chart" aria-hidden="true"></canvas>
@@ -71,7 +72,8 @@
           </div>
         </div>
       </div>
-      <footer class="source"><a href="https://waterdata.usgs.gov/monitoring-location/USGS-02334400/">USGS gauge 02334400</a></footer>
+      <p id="rain-status" class="rain-status" role="status" hidden></p>
+      <footer class="source"><a href="https://waterdata.usgs.gov/monitoring-location/USGS-02334400/">USGS gauge 02334400</a> · <a href="https://open-meteo.com/">Open-Meteo rainfall data</a></footer>
     </section>
   </main>
 </body>

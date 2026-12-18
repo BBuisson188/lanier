@@ -16,6 +16,17 @@ const RANGE_OPTIONS = {
 const get = id => document.getElementById(id);
 const range = get('range');
 const interval = get('interval');
+const rainToggle = get('show-rain');
+// Area-weighted 0.2-degree cells intersecting the USGS Buford Dam drainage basin.
+// Weights were calculated from the NLDI basin polygon using a 0.01-degree sample grid.
+const RAIN_CELLS = [
+  [34.2,-84.2,.009151], [34.2,-84,.115146], [34.2,-83.8,.020198],
+  [34.4,-84,.098545], [34.4,-83.8,.124395], [34.4,-83.6,.049048],
+  [34.6,-84,.105148], [34.6,-83.8,.137027], [34.6,-83.6,.150690], [34.6,-83.4,.037569],
+  [34.8,-84,.012509], [34.8,-83.8,.059110], [34.8,-83.6,.075778], [34.8,-83.4,.005686],
+];
+const rainCache = new Map();
+let rainRequest;
 const canvas = get('chart');
 const context = canvas.getContext('2d');
 const picker = get('point-picker');
@@ -132,6 +143,7 @@ function restoreChartPreferences() {
     if (saved && Object.hasOwn(RANGE_OPTIONS, saved.range)) {
       range.value = saved.range;
       preferredInterval = saved.interval;
+      rainToggle.checked = saved.rain !== false;
     }
   } catch {
     // The chart remains usable when browser storage is unavailable.
@@ -141,7 +153,7 @@ function restoreChartPreferences() {
 
 function saveChartPreferences() {
   try {
-    window.localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ range: range.value, interval: interval.value }));
+    window.localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ range: range.value, interval: interval.value, rain: rainToggle.checked }));
   } catch {
     // The current selection still works for this visit.
   }
@@ -175,6 +187,60 @@ function averageBuckets(observations, step) {
   return [...buckets.values()].map(({ time, sum, count }) => ({ time, value: sum / count }));
 }
 
+const dateOnly = timestamp => new Date(timestamp).toISOString().slice(0, 10);
+
+async function loadRain() {
+  rainRequest?.abort();
+  rainRequest = new AbortController();
+  const { signal } = rainRequest;
+  const status = get('rain-status');
+  const today = easternDate(Date.now()).day;
+  const start = firstDay(today, RANGE_OPTIONS[range.value]);
+  const step = range.value === '10y' ? 'monthly' : ['90d','6m','1y'].includes(range.value) ? 'weekly' : 'daily';
+  get('rain-label').textContent = `${step[0].toUpperCase()}${step.slice(1)} rainfall`;
+  if (chart) { chart.rain = null; drawChart(); }
+  status.hidden = !rainToggle.checked;
+  if (!rainToggle.checked) return;
+  if (start === today) { status.textContent = 'Today’s rainfall total is available after the day ends.'; return; }
+  status.textContent = 'Loading watershed rainfall…';
+  try {
+    const key = `${start}:${today}`;
+    let days = rainCache.get(key);
+    if (!days) {
+      const url = new URL('https://archive-api.open-meteo.com/v1/archive');
+      url.search = new URLSearchParams({ latitude: RAIN_CELLS.map(cell => cell[0]).join(','), longitude: RAIN_CELLS.map(cell => cell[1]).join(','), start_date: dateOnly(start), end_date: dateOnly(today - DAY), daily: 'precipitation_sum', models: 'best_match', timezone: ZONE, precipitation_unit: 'inch' });
+      const response = await fetch(url, { signal });
+      if (!response.ok) throw new Error(`Rainfall service returned ${response.status}`);
+      const cells = await response.json();
+      if (!Array.isArray(cells) || cells.length !== RAIN_CELLS.length) throw new Error('Incomplete watershed data');
+      days = [];
+      cells[0].daily.time.forEach((date, index) => {
+        const values = cells.map(cell => cell.daily.precipitation_sum[index]);
+        if (values.every(value => Number.isFinite(value) && value >= 0)) {
+          const value = values.reduce((total, amount, i) => total + amount * RAIN_CELLS[i][2], 0);
+          days.push({ time: Date.parse(date), value });
+        }
+      });
+      rainCache.set(key, days);
+    }
+    if (signal.aborted || !chart) return;
+    const totals = new Map();
+    for (const day of days) {
+      const time = bucketStart(day.time, step);
+      const total = totals.get(time) ?? { time, value: 0, count: 0 };
+      total.value += day.value;
+      total.count++;
+      totals.set(time, total);
+    }
+    chart.rain = { step, points: [...totals.values()], hourly: chart.step === 'hourly' };
+    status.textContent = days.length ? `Watershed precipitation estimate · Open-Meteo · Through ${dates.full.format(days.at(-1).time)}. Edge periods may be partial.` : 'Rainfall data is unavailable for this range.';
+    drawChart();
+    updatePicker(Number(picker.value));
+  } catch (error) {
+    if (!signal.aborted) status.textContent = 'Rainfall is temporarily unavailable. Toggle rainfall to retry.';
+  }
+}
+
 function showChartStatus(message, retry = false) {
   get('chart-message').hidden = !message;
   get('chart-status').textContent = message;
@@ -183,6 +249,7 @@ function showChartStatus(message, retry = false) {
 
 async function loadHistory() {
   historyRequest?.abort();
+  rainRequest?.abort();
   historyRequest = new AbortController();
   const { signal } = historyRequest;
   const config = RANGE_OPTIONS[range.value];
@@ -227,6 +294,7 @@ async function loadHistory() {
     updatePicker(points.length - 1);
     showChartStatus('');
     drawChart();
+    loadRain();
   } catch (error) {
     if (!signal.aborted) showChartStatus('Unable to load USGS elevation history.', true);
   }
@@ -252,7 +320,8 @@ function drawChart() {
   if (!chart) return;
 
   const { points, from, to, step } = chart;
-  const bounds = { left: 55, right: width - 10, top: 16, bottom: height - 35 };
+  const rain = chart.rain;
+  const bounds = { left: 55, right: width - (rain ? 42 : 10), top: 16, bottom: height - 35 };
   const values = points.map(point => point.value);
   const minimum = Math.min(POOL, ...values);
   const maximum = Math.max(POOL, ...values);
@@ -262,6 +331,25 @@ function drawChart() {
   const x = time => bounds.left + (time - from) / (to - from) * (bounds.right - bounds.left);
   const y = level => bounds.bottom - (level - low) / (high - low) * (bounds.bottom - bounds.top);
   chartLayout = { x };
+
+  if (rain?.points.length) {
+    const maxRain = Math.max(...rain.points.map(point => point.value), 1);
+    const rainStep = [0.25,.5,1,2,5,10,20].find(value => value * 4 >= maxRain) ?? 50;
+    const rainMax = rainStep * 4;
+    const rainY = value => bounds.bottom - value / rainMax * (bounds.bottom - bounds.top);
+    const timestamp = day => rain.hourly ? eastMidnight(day) : day;
+    context.fillStyle = '#a5c2d7';
+    for (const point of rain.points) {
+      const left = Math.max(bounds.left, x(timestamp(point.time)));
+      const right = Math.min(bounds.right, x(timestamp(nextBucket(point.time, rain.step))));
+      if (right > left) context.fillRect(left + 1, rainY(point.value), Math.max(1, right - left - 2), bounds.bottom - rainY(point.value));
+    }
+    context.font = '11px -apple-system, BlinkMacSystemFont, Helvetica Neue, sans-serif';
+    context.fillStyle = '#526f86';
+    context.textAlign = 'left';
+    context.textBaseline = 'middle';
+    for (let value = 0; value <= rainMax; value += rainStep) context.fillText(`${value}″`, bounds.right + 5, rainY(value));
+  }
 
   context.font = '13px -apple-system, BlinkMacSystemFont, Helvetica Neue, sans-serif';
   context.fillStyle = '#4c6268';
@@ -350,7 +438,10 @@ function drawChart() {
 function pointLabel(point, step) {
   const format = { hourly: dates.hour, daily: dates.full, weekly: dates.full, monthly: dates.month, yearly: dates.year }[step];
   const prefix = step === 'weekly' ? 'Week of ' : '';
-  return `${prefix}${format.format(point.time)} · ${elevationFormat.format(point.value)} ft`;
+  const rain = chart?.rain;
+  const rainTime = rain && bucketStart(step === 'hourly' ? easternDate(point.time).day : point.time, rain.step);
+  const total = rain?.points.find(item => item.time === rainTime);
+  return `${prefix}${format.format(point.time)} · ${elevationFormat.format(point.value)} ft${total ? ` · ${total.value.toFixed(2)} in ${rain.step} rain` : ''}`;
 }
 
 function updatePicker(index) {
@@ -390,6 +481,7 @@ interval.addEventListener('change', () => {
   saveChartPreferences();
   loadHistory();
 });
+rainToggle.addEventListener('change', () => { saveChartPreferences(); if (chart) loadRain(); });
 get('retry-reading').addEventListener('click', loadReading);
 get('retry-history').addEventListener('click', loadHistory);
 canvas.addEventListener('pointerdown', inspectPointer);
@@ -406,6 +498,7 @@ new ResizeObserver(drawChart).observe(get('plot'));
 window.addEventListener('pageshow', event => {
   if (event.persisted) {
     cache.clear();
+    rainCache.clear();
     restoreChartPreferences();
     loadReading();
     loadHistory();
