@@ -17,6 +17,7 @@ const get = id => document.getElementById(id);
 const range = get('range');
 const interval = get('interval');
 const rainToggle = get('show-rain');
+const compareRain = get('compare-rain');
 // Area-weighted 0.2-degree cells intersecting the USGS Buford Dam drainage basin.
 // Weights were calculated from the NLDI basin polygon using a 0.01-degree sample grid.
 const RAIN_CELLS = [
@@ -26,6 +27,7 @@ const RAIN_CELLS = [
   [34.8,-84,.012509], [34.8,-83.8,.059110], [34.8,-83.6,.075778], [34.8,-83.4,.005686],
 ];
 const rainCache = new Map();
+let rainfallNormals;
 let rainRequest;
 const canvas = get('chart');
 const context = canvas.getContext('2d');
@@ -144,16 +146,18 @@ function restoreChartPreferences() {
       range.value = saved.range;
       preferredInterval = saved.interval;
       rainToggle.checked = saved.rain !== false;
+      compareRain.checked = saved.compareRain !== false;
     }
   } catch {
     // The chart remains usable when browser storage is unavailable.
   }
   updateIntervals();
+  compareRain.disabled = !rainToggle.checked;
 }
 
 function saveChartPreferences() {
   try {
-    window.localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ range: range.value, interval: interval.value, rain: rainToggle.checked }));
+    window.localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ range: range.value, interval: interval.value, rain: rainToggle.checked, compareRain: compareRain.checked }));
   } catch {
     // The current selection still works for this visit.
   }
@@ -189,6 +193,30 @@ function averageBuckets(observations, step) {
 
 const dateOnly = timestamp => new Date(timestamp).toISOString().slice(0, 10);
 
+async function getRainfallNormals(signal) {
+  if (rainfallNormals) return rainfallNormals;
+  const response = await fetch('./rainfall-normals.json', { signal });
+  if (!response.ok) throw new Error('Rainfall normals unavailable');
+  const data = await response.json();
+  if (Object.keys(data.daily).length !== 366 || !Object.values(data.daily).every(value => Number.isFinite(value) && value >= 0)) throw new Error('Incomplete rainfall normals');
+  rainfallNormals = data.daily;
+  return rainfallNormals;
+}
+
+function showRainComparison(days, normal) {
+  const difference = get('rain-difference');
+  const total = days.reduce((sum, day) => sum + day.value, 0);
+  const expected = days.reduce((sum, day) => sum + normal[dateOnly(day.time).slice(5)], 0);
+  const delta = total - expected;
+  const magnitude = Math.abs(delta).toFixed(2);
+  const direction = Number(magnitude) === 0 ? 'normal' : delta > 0 ? 'surplus' : 'deficit';
+  difference.dataset.direction = direction;
+  difference.textContent = `${direction === 'surplus' ? '+' : direction === 'deficit' ? '−' : ''}${magnitude} in`;
+  get('rain-comparison-period').textContent = `${direction === 'surplus' ? 'Above normal' : direction === 'deficit' ? 'Below normal' : 'At normal'} · ${range.options[range.selectedIndex].text}`;
+  get('rain-totals').textContent = `Actual ${total.toFixed(2)} in · Normal ${expected.toFixed(2)} in · ${days.length} days`;
+  get('rain-comparison').hidden = false;
+}
+
 async function loadRain() {
   rainRequest?.abort();
   rainRequest = new AbortController();
@@ -198,6 +226,7 @@ async function loadRain() {
   const start = firstDay(today, RANGE_OPTIONS[range.value]);
   const step = range.value === '10y' ? 'monthly' : ['90d','6m','1y'].includes(range.value) ? 'weekly' : 'daily';
   get('rain-label').textContent = `${step[0].toUpperCase()}${step.slice(1)} rainfall`;
+  get('rain-comparison').hidden = true;
   if (chart) { chart.rain = null; drawChart(); }
   status.hidden = !rainToggle.checked;
   if (!rainToggle.checked) return;
@@ -236,6 +265,23 @@ async function loadRain() {
     status.textContent = days.length ? `Watershed precipitation estimate · Open-Meteo · Through ${dates.full.format(days.at(-1).time)}. Edge periods may be partial.` : 'Rainfall data is unavailable for this range.';
     drawChart();
     updatePicker(Number(picker.value));
+    if (compareRain.checked && days.length) {
+      try {
+        const normal = await getRainfallNormals(signal);
+        if (signal.aborted) return;
+        for (const day of days) {
+          const bucket = totals.get(bucketStart(day.time, step));
+          bucket.normal = (bucket.normal ?? 0) + normal[dateOnly(day.time).slice(5)];
+        }
+        chart.rain.comparison = true;
+        showRainComparison(days, normal);
+        status.textContent += ' Normal: 1991–2020, matching available dates.';
+        drawChart();
+        updatePicker(Number(picker.value));
+      } catch (error) {
+        if (!signal.aborted) status.textContent += ' Normal rainfall is temporarily unavailable.';
+      }
+    }
   } catch (error) {
     if (!signal.aborted) status.textContent = 'Rainfall is temporarily unavailable. Toggle rainfall to retry.';
   }
@@ -266,6 +312,8 @@ async function loadHistory() {
 
   get('series-label').textContent = `${step[0].toUpperCase()}${step.slice(1)} average`;
   chart = null;
+  get('rain-comparison').hidden = true;
+  get('rain-status').hidden = true;
   highlighted = -1;
   picker.hidden = true;
   showChartStatus('Loading elevation history…');
@@ -333,16 +381,27 @@ function drawChart() {
   chartLayout = { x };
 
   if (rain?.points.length) {
-    const maxRain = Math.max(...rain.points.map(point => point.value), 1);
+    const maxRain = Math.max(...rain.points.map(point => Math.max(point.value, point.normal ?? 0)), 1);
     const rainStep = [0.25,.5,1,2,5,10,20].find(value => value * 4 >= maxRain) ?? 50;
     const rainMax = rainStep * 4;
     const rainY = value => bounds.bottom - value / rainMax * (bounds.bottom - bounds.top);
     const timestamp = day => rain.hourly ? eastMidnight(day) : day;
-    context.fillStyle = '#a5c2d7';
     for (const point of rain.points) {
       const left = Math.max(bounds.left, x(timestamp(point.time)));
       const right = Math.min(bounds.right, x(timestamp(nextBucket(point.time, rain.step))));
-      if (right > left) context.fillRect(left + 1, rainY(point.value), Math.max(1, right - left - 2), bounds.bottom - rainY(point.value));
+      if (right <= left) continue;
+      const barWidth = Math.max(1, right - left - 2);
+      const actual = point.value;
+      const normal = point.normal;
+      const blue = rain.comparison ? Math.min(actual, normal) : actual;
+      context.fillStyle = '#a5c2d7';
+      context.fillRect(left + 1, rainY(blue), barWidth, bounds.bottom - rainY(blue));
+      if (rain.comparison) {
+        context.fillStyle = actual >= normal ? '#65a581' : '#ca8580';
+        context.fillRect(left + 1, rainY(Math.max(actual, normal)), barWidth, Math.abs(rainY(actual) - rainY(normal)));
+        context.fillStyle = '#4c6268';
+        context.fillRect(left + 1, rainY(normal) - .75, barWidth, 1.5);
+      }
     }
     context.font = '11px -apple-system, BlinkMacSystemFont, Helvetica Neue, sans-serif';
     context.fillStyle = '#526f86';
@@ -441,7 +500,7 @@ function pointLabel(point, step) {
   const rain = chart?.rain;
   const rainTime = rain && bucketStart(step === 'hourly' ? easternDate(point.time).day : point.time, rain.step);
   const total = rain?.points.find(item => item.time === rainTime);
-  return `${prefix}${format.format(point.time)} · ${elevationFormat.format(point.value)} ft${total ? ` · ${total.value.toFixed(2)} in ${rain.step} rain` : ''}`;
+  return `${prefix}${format.format(point.time)} · ${elevationFormat.format(point.value)} ft${total ? ` · ${total.value.toFixed(2)} in ${rain.step} rain${rain.comparison ? ` / ${total.normal.toFixed(2)} in normal` : ''}` : ''}`;
 }
 
 function updatePicker(index) {
@@ -481,7 +540,8 @@ interval.addEventListener('change', () => {
   saveChartPreferences();
   loadHistory();
 });
-rainToggle.addEventListener('change', () => { saveChartPreferences(); if (chart) loadRain(); });
+rainToggle.addEventListener('change', () => { compareRain.disabled = !rainToggle.checked; saveChartPreferences(); if (chart) loadRain(); });
+compareRain.addEventListener('change', () => { saveChartPreferences(); if (chart) loadRain(); });
 get('retry-reading').addEventListener('click', loadReading);
 get('retry-history').addEventListener('click', loadHistory);
 canvas.addEventListener('pointerdown', inspectPointer);
